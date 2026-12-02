@@ -57,7 +57,7 @@ def zoom_box(width, height, zoom, pan_x, pan_y):
     crop_w = max(1, round(width / zoom))
     crop_h = max(1, round(height / zoom))
     left = round((width - crop_w) * pan_x / 100)
-    top = round((height - crop_h) * pan_y / 100)
+    top = round((height - crop_h) * (100 - pan_y) / 100)
     return left, top, left + crop_w, top + crop_h
 
 
@@ -164,7 +164,7 @@ def draw_marker(draw, point, color, radius):
 
 st.set_page_config(page_title="Plot Digitizer", page_icon="📈", layout="wide")
 st.title("Plot Digitizer")
-st.write("Extract numerical data from images of graphs.")
+st.caption("Turn a graph image into numerical data — calibrate, trace, review and export.")
 
 # These values survive Streamlit reruns.
 defaults = {
@@ -176,11 +176,20 @@ for key, value in defaults.items():
     if key not in st.session_state:
         st.session_state[key] = value
 
-st.header("1. Upload your graph")
+st.subheader("1 · Upload a graph")
 uploaded_file = st.file_uploader(
-    "Choose an image", type=["png", "jpg", "jpeg", "gif", "tiff", "tif"]
+    "Graph image (PNG, JPG, GIF or TIFF)",
+    type=["png", "jpg", "jpeg", "gif", "tiff", "tif"],
+    help="Colour and greyscale images are supported. For GIF and TIFF, the first frame or page is used."
 )
 if uploaded_file is None:
+    st.info("Upload a graph with readable numerical X and Y axes to get started.")
+    with st.container(border=True):
+        st.markdown("**How it works**")
+        st.write("1. Set the axis values and click three reference points.")
+        st.write("2. Name your datasets and click the points you want to extract.")
+        st.write("3. Review or edit the coordinates, then download the CSV.")
+        st.caption("Linear, logarithmic and slightly rotated plots are supported.")
     st.stop()
 
 image_id = hashlib.sha256(uploaded_file.getvalue()).hexdigest()
@@ -199,51 +208,60 @@ except Exception:
     st.error("Unable to open this image. Please try another file.")
     st.stop()
 
-st.success("Image uploaded successfully!")
-st.header("2. Calibrate your axes")
-col1, col2 = st.columns(2)
-with col1:
-    x_label = st.text_input("X-axis label", "X")
-    x0 = st.number_input("Origin X value", value=0.0)
-    x1 = st.number_input("X reference value", value=10.0)
-    x_scale = st.selectbox("X-axis scale", ["Linear", "Logarithmic"])
-with col2:
-    y_label = st.text_input("Y-axis label", "Y")
-    y0 = st.number_input("Origin Y value", value=0.0)
-    y1 = st.number_input("Y reference value", value=10.0)
-    y_scale = st.selectbox("Y-axis scale", ["Linear", "Logarithmic"])
+st.caption(f"Loaded image · {image.width:,} × {image.height:,} pixels")
+controls_col, graph_col = st.columns([1, 2.4], gap="large")
+with controls_col:
+    calibration_panel = st.container(border=True)
+    dataset_controls = st.container(border=True) if len(st.session_state.calibration) == 3 else st.container()
+with graph_col:
+    graph_container = st.container(border=True)
 
-st.button("Reset calibration and clear points", on_click=reset_calibration)
-calibration = st.session_state.calibration
-n = len(calibration)
-valid = False
-settings = (x0, x1, y0, y1, x_scale, y_scale)
-if n < 3:
-    st.info(["Click the origin of the axes.",
-             "Click a known point on the X-axis.",
-             "Click a known point on the Y-axis."][n])
-else:
-    origin, x_ref, y_ref = np.array(calibration, dtype=float)
-    A = np.column_stack((x_ref-origin, y_ref-origin))
-    if not np.all(np.isfinite([x0, x1, y0, y1])):
-        st.error("Reference values must be finite.")
-    elif x0 == x1 or y0 == y1:
-        st.error("Reference values must be different.")
-    elif ((x_scale == "Logarithmic" and min(x0, x1) <= 0) or
-          (y_scale == "Logarithmic" and min(y0, y1) <= 0)):
-        st.error("Logarithmic axis values must be positive.")
-    elif np.linalg.matrix_rank(A) != 2 or np.linalg.cond(A) > 1e6:
-        st.error("Invalid calibration. Reset and choose three non-collinear points.")
+with calibration_panel:
+    st.subheader("2 · Calibrate axes")
+    st.caption("Enter values at the reference points. The origin is the axes intersection, not necessarily (0, 0).")
+    col1, col2 = st.columns(2)
+    with col1:
+        x_label = st.text_input("X-axis label", "X")
+        x0 = st.number_input("Origin X value", value=0.0)
+        x1 = st.number_input("X reference value", value=10.0)
+        x_scale = st.selectbox("X-axis scale", ["Linear", "Logarithmic"])
+    with col2:
+        y_label = st.text_input("Y-axis label", "Y")
+        y0 = st.number_input("Origin Y value", value=0.0)
+        y1 = st.number_input("Y reference value", value=10.0)
+        y_scale = st.selectbox("Y-axis scale", ["Linear", "Logarithmic"])
+
+    st.button("Reset calibration and clear points", on_click=reset_calibration,
+              help="Removes all calibration markers and digitized points, but keeps dataset names.")
+    calibration = st.session_state.calibration
+    n = len(calibration)
+    valid = False
+    settings = (x0, x1, y0, y1, x_scale, y_scale)
+    if n < 3:
+        st.progress(n / 3, text=f"{n} of 3 reference points selected")
+        st.info(["Click the axes intersection (origin).",
+                 "Click the X reference on the same horizontal graph axis.",
+                 "Click the Y reference on the same vertical graph axis."][n])
     else:
-        valid = True
-        st.success("Calibration complete! Select a dataset and click its points.")
+        origin, x_ref, y_ref = np.array(calibration, dtype=float)
+        A = np.column_stack((x_ref-origin, y_ref-origin))
+        if not np.all(np.isfinite([x0, x1, y0, y1])):
+            st.error("Reference values must be finite.")
+        elif x0 == x1 or y0 == y1:
+            st.error("Reference values must be different.")
+        elif ((x_scale == "Logarithmic" and min(x0, x1) <= 0) or
+              (y_scale == "Logarithmic" and min(y0, y1) <= 0)):
+            st.error("Logarithmic axis values must be positive.")
+        elif np.linalg.matrix_rank(A) != 2 or np.linalg.cond(A) > 1e6:
+            st.error("Invalid calibration. Reset and choose three non-collinear points.")
+        else:
+            valid = True
+            st.success("Calibration complete! Select a dataset below.")
 
-dataset_controls = st.container()
-graph_container = st.container()
 
 with dataset_controls:
     if n == 3:
-        st.header("3. Digitize your graph")
+        st.subheader("3 · Datasets")
         with st.form("add_dataset_form", clear_on_submit=True):
             name = st.text_input("New dataset name")
             submitted = st.form_submit_button("Add dataset")
@@ -261,27 +279,48 @@ with dataset_controls:
                                key=f"rename_{image_id}_{active}")
         if rename.strip():
             dataset["name"] = rename.strip()
+        dataset["color"] = st.color_picker(
+            "Dataset colour", value=dataset["color"],
+            key=f"color_{image_id}_{active}",
+            help="Changes all existing and future markers for the active dataset."
+        )
         c1, c2 = st.columns(2)
         c1.button("Undo last point", on_click=undo_point, args=(active,),
                   disabled=not dataset["points"])
         c2.button("Delete active dataset", on_click=delete_dataset, args=(active,))
-        st.caption(f"Active colour: {dataset['color']} | {len(dataset['points'])} points")
+        st.caption("Active dataset is the destination for new clicks.")
+        for item_id, item in st.session_state.datasets.items():
+            swatch, detail = st.columns([1, 8], gap="small")
+            swatch.markdown(
+                f'<span style="color:{item["color"]};font-size:1.4em">●</span>',
+                unsafe_allow_html=True
+            )
+            suffix = " · active" if item_id == active else ""
+            detail.write(f"{item['name']} — {len(item['points'])} points{suffix}")
 
 # Draw calibration marks and every saved data point.
 display_image = image.copy()
 draw = ImageDraw.Draw(display_image)
 radius = max(3, int(image.width * 0.006))
-for i, point in enumerate(calibration):
-    draw_marker(draw, point, ["red", "blue", "green"][i], radius)
 for dataset in st.session_state.datasets.values():
     for point in dataset["points"]:
         draw_marker(draw, point, dataset["color"], radius)
+# Draw reference points last so they stay visible above dataset markers.
+for point in calibration:
+    draw_marker(draw, point, "black", radius)
 
 # Zoom affects only the viewport, not the saved original-image coordinates.
 phase = "calibrate" if n < 3 else "digitize"
 with graph_container:
+    st.subheader("Graph workspace")
+    if n < 3:
+        st.caption("Black reference markers: origin · X reference · Y reference")
+        st.info(["1 / 3 — Click the origin (axes intersection).",
+                 "2 / 3 — Click the X-axis reference.",
+                 "3 / 3 — Click the Y-axis reference."][n])
     if n == 3 and valid:
         st.info("Click directly on the graph to add points to the active dataset.")
+        st.caption("Black markers indicate calibration reference points.")
     elif n == 3:
         st.warning("Correct the calibration error above before adding data points.")
 
@@ -293,7 +332,8 @@ with graph_container:
         pan_x = pan_col1.slider("Horizontal position", 0, 100, 50,
                                key=f"pan_x_{image_id}")
         pan_y = pan_col2.slider("Vertical position", 0, 100, 50,
-                               key=f"pan_y_{image_id}")
+                               key=f"pan_y_{image_id}",
+                               help="0 = bottom, 100 = top.")
         st.caption("Move the sliders to pan. Set zoom to 1 to see the full graph.")
 
     box = zoom_box(image.width, image.height, zoom, pan_x, pan_y)
@@ -314,8 +354,15 @@ with graph_container:
         st.session_state.viewport_signature = signature
         st.session_state.viewport_revision += 1
     graph_key = f"graph_{image_id}_{st.session_state.viewport_revision}"
-    coordinates = streamlit_image_coordinates(viewport, key=graph_key,
-                                               cursor="crosshair")
+    # Fit the entire viewport inside the graph column without clipping.
+    # The component reports the displayed dimensions with every click,
+    # so viewport_to_pixel still maps back to original image coordinates.
+    coordinates = streamlit_image_coordinates(
+        viewport,
+        key=graph_key,
+        use_column_width="always",
+        cursor="crosshair"
+    )
 
 # The component retains its previous click on reruns. Process each event once.
 if coordinates is not None and (graph_key, coordinates) != st.session_state.last_click:
@@ -329,15 +376,21 @@ if coordinates is not None and (graph_key, coordinates) != st.session_state.last
             st.session_state.datasets[active]["points"].append(point)
             st.rerun()
 
-with st.expander("Calibration points"):
+with graph_col.expander("Calibration pixel coordinates"):
     for label, point in zip(["Origin", "X reference", "Y reference"], calibration):
         st.write(f"{label}: ({point[0]:.1f}, {point[1]:.1f})")
 
 if n == 3:
-    st.header("4. Review your datasets")
+    st.divider()
+    st.subheader("4 · Review your datasets")
+    m1, m2 = st.columns(2)
+    m1.metric("Datasets", len(st.session_state.datasets))
+    m2.metric("Recorded points", sum(len(d["points"]) for d in st.session_state.datasets.values()))
     st.caption("Edit a coordinate in the table to move its marker on the graph. Press Enter to confirm an edit.")
     for dataset_id, dataset in st.session_state.datasets.items():
-        st.write(f"{dataset['name']} — {len(dataset['points'])} points ({dataset['color']})")
+        st.write(f"{dataset['name']} — {len(dataset['points'])} points")
+        if not dataset["points"]:
+            st.caption("No points yet. Select this dataset and click the graph.")
         if valid and dataset["points"]:
             rows = []
             for point in dataset["points"]:
@@ -366,7 +419,8 @@ if n == 3:
                         dataset["points"] = updated
                         st.rerun()
 
-    st.header("5. Export your data")
+    st.divider()
+    st.subheader("5 · Export your data")
     st.caption("The CSV contains one X/Y column pair per dataset, with dataset names and axis labels in the first two rows.")
     total_points = sum(len(dataset["points"])
                        for dataset in st.session_state.datasets.values())
@@ -379,6 +433,7 @@ if n == 3:
                              x_label, y_label)
         st.download_button(
             label="Download CSV",
+            type="primary",
             data=csv_data.encode("utf-8-sig"),
             file_name="digitized_data.csv",
             mime="text/csv"
