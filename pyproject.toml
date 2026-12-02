@@ -1,0 +1,9 @@
+[project]
+name = "ne111-plot-digitizer"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.5.5",
+    "streamlit>=1.68.0",
+    "streamlit-image-coordinates>=0.4.1",
+]
